@@ -1,0 +1,166 @@
+% LaTeX fragment. Suggested packages: amsmath, graphicx, booktabs, multirow, hyperref.
+\section{Implemented methodology}
+\textbf{All reported strategy results are development sample results, not OOS.}
+This document records the implemented experiment; it does not propose additional models or experiments.
+
+\paragraph{Data and timing.}
+The development sample contains 4,899 regular hourly observations from
+19 May 2026, 21:01 UTC, through 9 December 2026, 23:01 UTC: 4,898 elapsed hours.
+Let $S_t$ be the completed UBTC/USDC spot candle close, $P_t$ the completed BTC perpetual candle close,
+$f_t$ the realized decimal hourly funding rate, and $A_t$ the available annual decimal USDC supply APY.
+Decisions occur at HH:01 UTC. A candle opening at HH:00 is used only after it closes one hour later;
+funding events settle at or shortly after the hour and must occur before the decision.
+The funding event affects the position held before the decision. No market price is interpolated,
+and funding is neither forward-filled nor replaced by a constant.
+Daily lending observations are delayed by 24 hours and matched backward, with a 24-hour tolerance
+after their assumed availability time (at most 48 hours after the observation).
+These are availability assumptions, not verified historical publication timestamps.
+
+\paragraph{Sources and implementation.}
+Market candles and BTC funding are from the Hyperliquid public Info API:
+\url{https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint}.
+The spot identifier is resolved from official metadata: UBTC/USDC, coin \texttt{@142};
+the native perpetual coin is \texttt{BTC}. Lending is Aave V3 Ethereum Core USDC
+\texttt{supplyAPYHistory.avgRate.value}, an effective annual decimal APY:
+\url{https://aave.com/docs/aave-v3/markets/data}.
+The USDC underlying address is \texttt{0xA0b86991c6218b36c1d19d4a2e9eb0ce3606eb48};
+the Ethereum Core pool is \texttt{0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2}.
+USDC is treated as USD, and UBTC as the BTC spot exposure.
+Python is 3.11.17; \texttt{fractal-defi} is 1.4.0 at commit
+\texttt{5a2812054f9fba669c6c829f9d8b4b9ed7cc0586}.
+The original strategy, entity accounting and execution loop are unchanged.
+
+\paragraph{Capital, entry and leverage.}
+For the main BTC strategies, initial capital is $B_0=10{,}000$ USD,
+target hedge leverage is $L^*=3$, and per-leg execution rates are
+$c_s=c_p=C/2$, with base parameter $C=0.005$.
+The shared entry allocates
+\begin{align}
+ H_0^{\mathrm{cash}}&=\frac{B_0}{1+L^*}, &
+ S_0^{\mathrm{cash}}&=\frac{B_0L^*}{1+L^*},\\
+ q_0^s&=\frac{S_0^{\mathrm{cash}}(1-c_s)}{S_0}, & q_0^p&=-q_0^s,\\
+ K_0&=H_0^{\mathrm{cash}}-c_pP_0|q_0^p|.
+\end{align}
+Thus the initial cash split is 2,500/7,500 USD before costs. Here $K$ is perpetual collateral,
+$q^s$ is spot quantity, and signed $q^p<0$ denotes the short.
+For perpetual equity $H_t$, effective leverage is
+\begin{equation}
+ \ell_t=\frac{|q_t^p|P_t}{H_t}.
+\end{equation}
+The target refers to the hedge account, not the entire portfolio. Fees and unequal spot/perpetual
+prices make the actual initial leverage differ from exactly three.
+
+\paragraph{Funding, costs and valuation.}
+On each market-state update, the previous position receives the collateral change
+\begin{equation}
+ \Delta K_t^{\mathrm{fund}}=-q_{t-1}^p P_t f_t.
+\end{equation}
+Positive funding benefits a short. The first observation has no pre-existing position and earns no funding.
+The library uses its supplied \texttt{mark\_price} field, populated here with the perpetual candle close.
+Real Hyperliquid funding uses oracle notional; an actual historical oracle series is unavailable here.
+For successful recorded trades, modeled execution expense is
+\begin{equation}
+ E=\sum_j c_{s,j}|N_{s,j}|+\sum_j c_{p,j}|N_{p,j}|.
+\end{equation}
+The expense is applied to every executed trade: spot buys receive fewer units, spot sells receive less cash,
+and perpetual trades reduce collateral. It is a combined execution-cost scenario, not a separately observed
+historical commission/slippage series. Expenses are already included in NAV and are not subtracted again.
+With remaining spot cash $X_t$ and perpetual positions $i$ at entry prices $P_i^e$,
+\begin{equation}
+ V_t=X_t+q_t^sS_t+K_t+\sum_i q_i^p(P_t-P_i^e).
+\end{equation}
+Final positions remain open and marked. No terminal liquidation or estimated future exit cost is charged.
+The relative basis $P_t/S_t-1$ is descriptive only; it is not a trading signal.
+
+\paragraph{Margin and execution order.}
+The model uses a single-tier entity leverage cap $M=10$, distinct from the strategy threshold of five:
+\begin{equation}
+ \mathrm{MM}_t=\frac{|q_t^p|P_t}{2M}.
+\end{equation}
+Each step updates prices, settles funding, then tests whether $H_t\leq\mathrm{MM}_t$.
+On liquidation, the entity wipes its collateral and positions. Strategy prediction and sequential action
+execution follow; portfolio valuation is recorded afterward. Risk-increasing trades are checked against
+the entity's leverage and margin limits. No intrahour liquidation monitoring is implemented.
+Liquidation counts in calibration are verified by replaying the original entity update on actual
+pre-action snapshots, so same-step reopening cannot conceal a modeled event.
+
+\paragraph{Management policies.}
+Managed Basis rebalances when $\ell_t<1$ or $\ell_t>5$; its target allocation at current equity is
+$H_t^*=V_t/(1+L^*)$ and $S_t^*=V_t-H_t^*$, with actual trades and fees determined by the original methods.
+Zero hedge equity with surviving spot invokes original emergency restoration.
+After a total wipe, the strategy refuses to redeposit the original capital.
+Static Basis shares the exact entry but returns no management actions afterward: prices, funding and
+liquidation still update; surviving spot is retained after a hedge liquidation.
+Risk-only Basis suppresses the ordinary low-leverage increase, preserving the entry, upper-threshold
+defense and emergency restoration. Cost-aware Basis preserves those same priority branches and filters
+only the ordinary low-leverage increase.
+
+\paragraph{Funding forecast and payback filter.}
+For $w\in\{7,14,30\}$ days, $n=24w$ hourly realized rates are required:
+\begin{align}
+ \widehat f_t&=\frac{1}{n}\sum_{j=0}^{n-1}f_{t-j},\\
+ \mathrm{payback}_t&=\frac{2(c_sS_t/P_t+c_p)}{\widehat f_t}.
+\end{align}
+The current event is included because it has settled before the decision.
+A low-leverage increase is permitted only with $n$ available observations,
+$\widehat f_t>0$ and $\mathrm{payback}_t\leq24d$, where $d\in\{30,60,90\}$ days.
+Insufficient history or a nonpositive forecast blocks the increase. Initial entry is not filtered.
+The factor two estimates opening and closing expense for the filter; it does not debit a future exit from NAV.
+
+\paragraph{Lending benchmark.}
+The Aave benchmark starts exactly at $B_0$ and compounds over 4,898 intervals using the rate available
+at the interval's left endpoint:
+\begin{equation}
+ r_t=(1+A_t)^{1/8760}-1,\qquad V_{t+1}^{A}=V_t^{A}(1+r_t).
+\end{equation}
+No additional deposits, withdrawals, Hyperliquid execution costs or Aave gas charges are modeled.
+The basis strategies contain only SPOT and HEDGE: their cash and collateral do not earn Aave lending income.
+
+\paragraph{Common metrics.}
+For elapsed years $T=4898/8760$ and final NAV $V_f$,
+\begin{align}
+ \mathrm{Net\ PnL}&=V_f-B_0, & R&=V_f/B_0-1,\\
+ \mathrm{CAGR}&=(V_f/B_0)^{1/T}-1, &
+ \mathrm{MDD}&=\min_t\left(\frac{V_t}{\max(B_0,V_0,\ldots,V_t)}-1\right),\\
+ \mathrm{Turnover}&=\frac{\sum_j|N_j|}{B_0}.
+\end{align}
+Initial capital anchors drawdown before fees without creating a new elapsed interval.
+Sharpe uses 204 complete consecutive 24-hour intervals. Its first return is
+$D_1=V_{t_0+24h}/B_0-1$; subsequent returns use adjacent daily endpoints.
+With zero risk-free rate and sample standard deviation ($\mathrm{ddof}=1$),
+\begin{equation}
+ \mathrm{Sharpe}=\sqrt{365}\,\overline D/s_D.
+\end{equation}
+The last two hours are excluded only from Sharpe. Zero variance or insufficient daily observations gives NaN.
+The library's earlier technical metrics use a different, post-entry NAV denominator; the common
+Stage 3--5 metrics above are the publication comparison.
+
+\paragraph{Calibration and sensitivity.}
+At $C=0.005$, maximize Net PnL over the nine $(w,d)$ pairs subject to zero modeled liquidations and
+$|\mathrm{MDD}|\leq0.00919101551357504$, the unrounded Managed bound.
+Numerically tied optima use absolute PnL tolerance $10^{-8}$ USD, with no relative tolerance.
+All nine configurations are feasible and form two exact trading trajectories.
+The optimum set is $(7,30),(14,30),(30,30)$; all match Risk-only's trades and Net PnL.
+These parameters are frozen for $C\in\{0.0025,0.005,0.010\}$, with the scenario cost used in both
+execution and the payback numerator. No scenario-specific recalibration is performed.
+At half costs, the additional PnL is about 2.426153 USD with a worse drawdown; at base/double costs it is zero.
+These development results do not establish out-of-sample superiority.
+
+\paragraph{Holdout exclusion.}
+The local \texttt{holdout\_hourly.csv} combines 744 January 2026 warm-up rows and 2,136 February--April
+retrospective holdout rows, labeled by \texttt{sample}. The local \texttt{holdout\_sources/} contains
+eight pinned Ironflow monthly Parquet files, the source file tree and raw historical funding.
+They were used only for data preparation and overlap/coverage checks, never for the strategy results,
+calibration or sensitivity reported here. Both are excluded from this submission, along with their
+data-only notebook appendix; original local files are retained unchanged. No independent holdout result is claimed.
+
+\paragraph{Artifacts and limits.}
+Figures 01--05 are exported unchanged as vector PDF/SVG and 300-dpi PNG. Figure 02 includes the upstream
+LINK technical reproduction (2024--2025, initial capital USD 1 million), separately from the main BTC study.
+Figures 04 and 05 are the principal five-strategy NAV and execution-cost sensitivity results.
+CSV tables retain 17 significant digits, sufficient to round-trip binary64 results; return/CAGR/drawdown
+columns are decimal fractions, not percentages. N/A denotes unavailable data, not zero. Formatted LaTeX
+tables use fewer displayed digits and selected columns for manuscript layout; full fields remain in CSV.
+Historical mark/oracle prices, actual spread/impact, intrahour margin paths, APY publication vintages,
+stablecoin depegs and UBTC custody/wrapper risk are not modeled. Hyperliquid's 5,000-candle retention
+and Aave's rolling historical windows limit future recollection; the supplied historical caches are authoritative.
