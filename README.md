@@ -2,11 +2,15 @@
 
 Empirical study of transaction-cost-aware BTC spot–perpetual basis trading and leverage management using fractal-defi.
 
-[Read the final PDF report](Transaction_Cost_Aware_Basis_Trading.pdf). The executed notebook and exported figures and tables preserve the final development sample results.
+[Whitepaper: **Transaction-Cost-Aware Basis Trading**](Transaction_Cost_Aware_Basis_Trading.pdf). The executed notebook and exported figures and tables preserve the final development sample results.
 
 The research uses an unchanged, pinned implementation of `fractal-defi`. The question is whether a causal funding-payback filter adds value after transaction costs while retaining the original strategy's defensive actions.
 
 **All strategy results are development sample results, not OOS.** This repository contains the development study only. Unevaluated backward-holdout data and its data-preparation appendix are excluded; local originals remain unchanged.
+
+## Project work and discussion
+
+[DeFi Strategy Research project in ChatGPT](https://chatgpt.com/g/g-p-6b1b13fa5d8c8191965a08fa90edf589-defi-strategy-research/project) contains the project workspace and research discussions. Access may require signing in and permission to view the project; this link is not a public conversation export.
 
 ## Strategies and methodology
 
